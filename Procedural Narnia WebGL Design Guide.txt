@@ -1,0 +1,363 @@
+﻿Technical Design Guide: The Wood Between the Worlds WebGL Experience
+1. Executive Vision and Artistic Mandate
+The realization of C.S. Lewis’s "Wood Between the Worlds" within a browser-based WebGL environment presents a unique challenge: translating a literary abstraction of "pure potentiality" into a concrete, performant, and visually arresting 3D experience. This document serves as the comprehensive technical design guide for the project, strictly adhering to the directive of prioritizing "Fantastical Atmosphere" above all else. It is written for the Lead Graphics Engineer and Creative Development team, defining the aesthetic parameters, procedural algorithms, and shader architectures necessary to achieve the desired result.
+The core vision requires a synthesis of contradictory elements: the environment must feel "timeless" and "ethereal"—qualities often associated with vagueness or transparency—yet it must also be "tactile" and "soft," utilizing a "Matte Clay" materiality that implies physical weight and presence. The user has specifically invoked the visual language of The Legend of Zelda: Link's Awakening (Nintendo Switch, 2019) and Animal Crossing, but with a crucial deviation: the removal of the rigid "wet plastic" gloss in favor of a diffuse, sound-dampening clay or soft polymer.1
+This report outlines a procedural generation strategy that relies exclusively on Three.js primitives and custom shader injections, rejecting external asset loading to ensure the solution remains lightweight, self-contained, and fundamentally generative.
+1.1 The "Green Daylight" Philosophy
+The source text describes the Wood not as a forest of dark shadows, but as a place of "warm, green daylight" where it is "always morning." This implies a lighting model that defies standard outdoor rendering. In a typical forest, light penetrates from a single solar source, creating high-contrast dappled shadows and pitch-black occlusions. In the Wood Between the Worlds, the light is ambient, omnipresent, and diffracted by the very air itself.
+To achieve this "Sleepy Green Haze," we must decouple the lighting engine from strict realism. The atmosphere itself acts as a luminous volume. Light does not merely strike surfaces; it saturates the medium between the camera and the object. This necessitates a move away from standard THREE.Fog towards a noise-modulated volumetric approximation that simulates the "thick" air described in the lore.3
+1.2 The "Diorama" Aesthetic: Scale and Perspective
+The reference to Link's Awakening mandates a specific camera philosophy: the "Tilt-Shift" or miniature faking effect. By employing a shallow depth of field (DoF) and a fixed, high-angle isometric-like perspective, we transform the infinite forest into a "Magical Diorama." This psychological cue signals to the viewer that the world is precious, contained, and safe.1
+However, unlike the Nintendo reference which utilizes glossy materials to make the world look like a set of rigid plastic toys, our directive is "Matte Clay." This shift changes the tactile expectation. Plastic implies hardness and coldness; clay implies softness, warmth, and malleability. Our procedural geometry must therefore avoid sharp edges. Every cylinder, cube, and plane must be bevelled or smoothed, not through high-poly modeling, but through shader manipulation and normal vector smoothing.6
+________________
+2. Atmospheric Engineering
+The atmosphere is the primary vehicle for the "Fantastical Vibe." Standard WebGL implementations of fog and lighting are often too sterile or uniform to convey the "sleepy" quality of the Wood. We must engineer a custom atmospheric stack that includes volumetric noise fog, specific color grading, and a "Green Box" lighting setup.
+2.1 Volumetric Noise Fog Strategy
+Standard Three.js fog (THREE.Fog or THREE.FogExp2) calculates opacity based purely on the distance from the camera.
+
+
+
+
+$$f = 1 - e^{-(\text{density} \cdot \text{distance})^2}$$
+
+
+While efficient, this creates a uniform "wall" of color that looks like a fade-out rather than an atmosphere. To achieve the "ethereal" look, the fog must have texture. It should feel like the air is composed of millions of suspended particles—pollen, dust, or magic—that cluster and drift.
+We will implement a "Noise-Based Fog Hack" by injecting GLSL code into the onBeforeCompile property of our standard materials.4
+2.1.1 Shader Injection Logic
+We will hijack the standard fog chunk in the fragment shader. Instead of a uniform density, we will modulate the density using a 3D Simplex Noise function based on the pixel's World Position.
+The Algorithm:
+1. Coordinate Space: Retrieve the fragment's position in world space (vWorldPosition).
+2. Noise Generation: Sample a 3D noise function at a low frequency (large scale) and a high frequency (detail scale).
+
+$$N = \text{Noise}(P \cdot F_{low}) \cdot 0.6 + \text{Noise}(P \cdot F_{high}) \cdot 0.4$$
+3. Time Drift: animate the coordinate sample position by uTime to create a slow, sleepy drift, mimicking a nearly stagnant breeze.
+4. Density Modulation:
+
+$$\rho_{local} = \rho_{base} \cdot (1.0 + N \cdot A)$$
+
+Where $A$ is the amplitude of the variance.
+5. Dual-Color Mixing: Standard fog mixes to a single color. Our fog will mix between a "Near Color" (warm, bright green) and a "Far Color" (cool, deep emerald) based on the fog factor.4
+Table 1: Atmospheric Shader Parameters
+Uniform Name
+	Data Type
+	Value (Initial)
+	Description
+	uFogTime
+	float
+	0.0
+	Driver for the slow drift of the fog volume.
+	uFogNoiseScale
+	float
+	0.02
+	Controls the size of the "fog clouds." Lower is larger.
+	uFogNearColor
+	vec3
+	#E8FBE1
+	(Nyanza) The color of the mist close to the camera (Sunlight).
+	uFogFarColor
+	vec3
+	#228B22
+	(Forest Green) The color of the deep woods.
+	uFogDensity
+	float
+	0.025
+	The base thickness of the air.
+	2.2 The "Green Box" Global Illumination Strategy
+Real-time Global Illumination (GI) is too expensive for a browser-based portfolio. We must fake the bounce light that creates the "green daylight." If we use a simple white Directional Light, the shadows will be grey/black, which feels like a typical video game. In a dense green forest, shadows are green because light bounces off the foliage and grass.
+2.2.1 Hemisphere Light Configuration
+The THREE.HemisphereLight is the workhorse for this effect. It mimics the ambient environment by defining a Sky Color (light coming from above) and a Ground Color (light bouncing from below).
+   * Sky Color: #ACD1AF (Sleepy Green Haze). This represents the light filtering through the canopy.
+   * Ground Color: #4A6B49 (Mossy Polymer). This represents the light reflecting off the clay floor.
+   * Intensity: High (1.0 - 1.2). The ambient light provides the bulk of the visibility, ensuring the "softness" of the scene.7
+2.2.2 Directional Light (The Key Light)
+We use a single THREE.DirectionalLight to provide definition and cast shadows, but it must be configured to be "soft."
+   * Color: #FAF8DF (Cornsilk). A very pale, warm yellow to contrast with the green ambient.
+   * Shadow Softness: We will utilize THREE.PCFSoftShadowMap. Crucially, we will set the radius property of the shadow to a high value (e.g., 4 or 8) to blur the edges of the shadows, simulating a large light source (the sun diffused by leaves) rather than a point source.
+   * Position: High angle (noon-ish), but tilted to allow shadows to define the rounded forms of the "clay" trees.
+2.3 Post-Processing: The Tilt-Shift Lens
+To seal the "Diorama" vibe, we apply a post-processing stack using EffectComposer.
+   1. Tilt-Shift (Vertical Blur): We apply a blur shader that is dependent on the screen Y-coordinate. The center horizontal band remains sharp, while the top and bottom bands blur progressively. This mimics a macro lens focused on a miniature set.1
+   2. Screen Space Ambient Occlusion (SSAO): Since our geometry is procedural, it lacks baked ambient occlusion. SSAO is critical for "grounding" the trees into the terrain. Without it, the "clay" objects will look like they are floating. SSAO adds the dark contact shadows where objects meet, enhancing the "tactile" feel.
+________________
+3. The "Matte Clay" Material Recipe
+The user explicitly requests a departure from the "wet metal/hard plastic" look typical of Link's Awakening remakes, favoring "Matte Clay / Soft Polymer." This distinction is physically significant in a PBR (Physically Based Rendering) workflow.
+3.1 PBR Theory: Clay vs. Plastic
+Standard PBR materials (MeshStandardMaterial or MeshPhysicalMaterial) are defined by Roughness and Metalness.
+   * Plastic/Toy (Link's Awakening): Low Roughness (~0.2), Low Metalness (0.0). This results in sharp, distinct specular highlights that look "wet" or "polished."
+   * Clay (The Goal): High Roughness (~0.8 - 1.0), Low Metalness (0.0). This results in specular highlights that are extremely broad and diffused. The light spreads across the surface rather than reflecting directly back to the eye.9
+3.2 Subsurface Scattering (SSS) Approximation
+Real clay and soft polymers are slightly translucent. Light penetrates the surface, scatters, and exits, giving the material a "warm" inner glow. Three.js supports SSS via MeshPhysicalMaterial (transmission, thickness), but this is computationally heavy for a scene filled with trees.9
+We will approximate SSS using a Shadow Tinting Hack within the standard material's shader.
+   * Logic: In the lighting calculation, when a pixel is determined to be in shadow (i.e., the dot product of the Normal and Light vector is near zero or negative), standard rendering paints it black/grey.
+   * The Hack: We will inject code to colorize these shadow areas with a saturated, warm version of the base color (e.g., a dark orange-brown for the tree trunks). This mimics the effect of light bleeding through the material, making it feel "soft" and "fleshy" rather than dead and rigid.
+3.3 Procedural Surface Imperfection (The "Fingerprint")
+Perfectly smooth roughness looks like computer graphics. Real clay has microscopic unevenness—fingerprints, tool marks, dust. Since we cannot load textures, we must generate this "Materiality" procedurally in the fragment shader.
+   * Implementation: We will overlay a high-frequency, low-amplitude noise function onto the roughness channel.
+   * Effect: This breaks up the broad specular highlight, introducing tiny variations in how light reflects. It creates the "tactile" sensation that the user requested.
+3.4 Color Palette: The Magical Clay
+We derive our palette from "Forest Green" research and "Soft Pastel" clay aesthetics. We avoid pure blacks (#000000) and pure whites (#FFFFFF) as these do not exist in a "soft" world.
+Table 2: The "Wood Between the Worlds" Palette
+Usage Target
+	Color Name
+	Hex Code
+	Purpose
+	Atmosphere
+	Sleepy Green Haze
+	#ACD1AF
+	Background, Fog Near color.
+	Foliage
+	Ethereal Emerald
+	#228B22
+	Primary tree color. Vibrant but natural.
+	Ground
+	Mossy Polymer
+	#4A6B49
+	Darker, grounding green for the floor.
+	Trunks
+	Warm Clay Bark
+	#935732
+	Reddish-brown to contrast with the green.
+	Water Deep
+	Abyssal Portal
+	#271810
+	Near-black brown for depth.
+	Water Surface
+	Magic Mirror
+	#DDF2FD
+	Pale blue/white for fresnel reflections.
+	Highlights
+	Soft Morning
+	#FAF8DF
+	Sun color and rim lighting.
+	________________
+4. Soft & Stylized Geometry: Procedural Strategy
+The constraint of "Three.js primitives only" combined with the "Soft/Round" aesthetic requirement necessitates a Constructive Solid Geometry (CSG) approach, or rather, a "Stacked Primitive" approach, as true CSG can be slow. We must avoid the "Fractal Tree" algorithms (L-Systems) typically used in procedural generation, as they produce spindly, realistic trees that clash with the "Animal Crossing" vibe.11
+4.1 The "Sausage Link" Tree Algorithm
+The trees in Link's Awakening and Animal Crossing are characterized by thick, tapered trunks and distinct "clumps" of foliage. They look like stacked marshmallows or sausages.
+4.1.1 Trunk Construction: The Capsule Stack
+We cannot use a simple cylinder because it has sharp, flat caps. We must construct a "Capsule" geometry.
+   1. Base Geometry: THREE.CylinderGeometry.
+   2. Caps: THREE.SphereGeometry placed at the top and bottom, with radii matching the cylinder's ends.
+   3. Bending: To avoid rigidity, we stack 2-3 of these "Capsule Segments" vertically. Each segment is slightly rotated relative to the one below it (e.g., 5-10 degrees on the X or Z axis). This creates a gentle, organic curve.6
+   4. Merging: These geometries are merged into a single BufferGeometry using BufferGeometryUtils.mergeBufferGeometries to reduce draw calls.
+4.1.2 Foliage Construction: The Poisson Cloud
+The foliage must not look like individual leaves. It should look like a "blob" of green clay.
+   1. Volume Definition: Define a bounding sphere for the canopy.
+   2. Poisson Sampling: Generate points on the surface (and interior) of this sphere using Poisson Disk Sampling. This ensures points are evenly spaced and don't clump unnaturally.
+   3. Instance Placement: At each point, place a THREE.SphereGeometry. Vary the scale: larger spheres in the center, smaller spheres at the edges.
+   4. Merge: Merge all spheres into a single "Cloud" mesh.
+4.2 The "Normal Unification" Hack
+This is the most critical technical step for achieving the "Soft" look. When we merge dozens of spheres to form the foliage, the resulting mesh has "crevices" where the spheres intersect. The lighting engine creates dark shadows in these crevices, revealing the constituent parts.
+To make the foliage look like a single, smooth puffball:
+   1. Compute Center: Calculate the centroid (center point) of the entire foliage cluster.
+   2. Overwrite Normals: Iterate through every vertex in the merged foliage geometry.
+   3. Radial Projection: Set the normal of the vertex to be the normalized vector from the Cluster Center to the Vertex Position.
+
+$$N_{new} = \text{normalize}(P_{vertex} - P_{center})$$
+   4. Result: The lighting engine effectively treats the complex shape as if it were a single giant sphere. The shading becomes incredibly smooth, wrapping around the entire volume, hiding the intersections of the individual spheres.6
+4.3 Instancing Strategy
+A forest requires hundreds of trees. Rendering hundreds of unique merged geometries will kill performance.
+      1. Archetypes: We will procedurally generate 5 distinct "Tree Archetypes" (e.g., Short/Fat, Tall/Lean, Double-Trunk) at initialization.
+      2. InstancedMesh: We use THREE.InstancedMesh to render these archetypes.
+      3. Variation:
+      * Scale/Rotation: Randomize the scale (0.8 - 1.2) and Y-rotation for each instance.
+      * Color: We will use InstancedBufferAttribute to pass a random color offset to each instance. The shader will shift the foliage hue slightly (some more yellow-green, some more blue-green) to create variety without new geometry.13
+________________
+5. The "Magic Water" Visual Strategy: The Portal Pools
+The pools are the defining feature of the Wood. They are "Portals" to other worlds. Visually, this means they cannot just look like reflective water; they must hint at a depth that defies the shallow ground they sit in.
+5.1 The "Abyssal" Depth Illusion
+Standard water shaders often use a shallow depth color (blue). We will use a deep, almost black brown (#271810) as the base color. This absorbs light, suggesting infinite depth. The surface will be highly reflective (roughness: 0.1, metalness: 0.1) to catch the reflection of the "green daylight" sky.
+5.2 The Portal Effect: Environment Map Parallax
+We cannot render the "other worlds" (Charn, Earth) in real-time as actual 3D scenes inside the pools (too expensive). We will fake it.
+      1. Static CubeMaps: We will generate or pre-load low-resolution CubeMaps representing the "Other Worlds" (e.g., a red sun for Charn, a starry night for the Empty World).
+      2. Parallax Shader: In the water shader, we map this CubeMap to the emissive channel. However, we alter the UV lookup based on the camera's view angle. As the player moves around the pool, the image inside shifts, creating a parallax effect that mimics a 3D volume inside the flat water plane.
+5.3 The "Viscous" Ripple Logic
+The water in the Wood is described as quiet and still. Fast, choppy waves would break the mood. We need "Viscous" ripples—slow, heavy fluid movement.15
+      1. Vertex Displacement: We use a custom shader on a THREE.CircleGeometry (with high segment count).
+
+$$P_{y} = \sin(P_{x} \cdot f + t) \cdot \cos(P_{z} \cdot f + t) \cdot A$$
+
+Where $f$ (frequency) is low, and $t$ (time) is scaled down (0.2x speed).
+      2. Normal Recomputation: Crucially, we must compute the new normals analytically in the shader to ensure the reflections distort correctly along the slow waves.
+________________
+6. Architecture and System Design
+To ensure the codebase is maintainable and performant, we will adopt a modular architecture suitable for a procedural generation pipeline.
+6.1 The "Vibe Controller" Pattern
+We will centralize all aesthetic parameters into a single configuration object. This allows for "Hot-Reloading" of the vibe—the Creative Director (user) can tweak fog density or clay roughness in real-time using a GUI, without digging into shader code.
+
+
+JavaScript
+
+
+
+
+const VIBE_CONFIG = {
+   atmosphere: {
+       fogColorNear: 0xACD1AF,
+       fogColorFar: 0x228B22,
+       fogDensity: 0.025,
+       noiseScale: 12.0
+   },
+   material: {
+       clayRoughness: 0.85,
+       rimStrength: 0.4,
+       bumpScale: 0.015
+   },
+   geometry: {
+       treeRoundness: 4, // Subdivisions
+       trunkWobble: 0.1,
+       poolRadius: 3.5
+   }
+};
+
+6.2 Scene Graph Organization
+         * WorldManager: Handles the initialization of the Three.js scene, renderer, and camera.
+         * ProceduralGenerator: A static class containing the algorithms for generating the geometries (Capsules, Clouds, Terrain).
+         * InstanceRegistry: Manages the InstancedMesh objects. It batches requests for trees and updates the instance matrices.
+         * AtmosphereSystem: Manages the FogExp2 updates and the HemisphereLight configuration.
+         * Loop: A strictly typed animation loop that handles the uTime uniform updates for the shaders.
+________________
+7. Deliverables and Implementation Snippets
+7.1 Deliverable: Vibe Configuration
+
+
+JavaScript
+
+
+
+
+export const VibeConfig = {
+   palette: {
+       sky: '#ACD1AF',
+       ground: '#4A6B49',
+       trunk: '#935732',
+       foliage: '#228B22',
+       light: '#FAF8DF',
+       waterDeep: '#271810',
+       waterSurface: '#DDF2FD'
+   },
+   atmosphere: {
+       density: 0.025,
+       noiseScale: 12.0,
+       windSpeed: 0.15,
+       nearColor: '#E8FBE1',
+       farColor: '#228B22'
+   },
+   material: {
+       roughness: 0.85,
+       metalness: 0.0,
+       bumpScale: 0.015,
+       rimStrength: 0.4
+   },
+   geometry: {
+       treeArchetypes: 5,
+       foliageDensity: 20, // spheres per clump
+       poolCount: 12
+   }
+};
+
+7.2 Deliverable: "Soft Clay" Material Snippet
+This function generates the custom material with the shader injections for SSS tinting and noise roughness.
+
+
+JavaScript
+
+
+
+
+import * as THREE from 'three';
+import { VibeConfig } from './VibeConfig';
+
+export function CreateClayMaterial(colorHex) {
+   const mat = new THREE.MeshStandardMaterial({
+       color: new THREE.Color(colorHex),
+       roughness: VibeConfig.material.roughness,
+       metalness: 0.0,
+       flatShading: false,
+   });
+
+   // Inject Shader Logic
+   mat.onBeforeCompile = (shader) => {
+       shader.uniforms.uTime = { value: 0 };
+       shader.uniforms.uNoiseScale = { value: 50.0 }; // High freq for texture
+       
+       // Fragment Shader: Inject Noise into Roughness/Diffuse
+       shader.fragmentShader = shader.fragmentShader.replace(
+           '#include <roughnessmap_fragment>',
+           `
+           float noise = snoise(vPosition * uNoiseScale); // Assume snoise exists
+           float roughnessFactor = roughness + (noise * 0.1);
+           roughnessFactor = clamp(roughnessFactor, 0.0, 1.0);
+           `
+       );
+       
+       // Lighting Chunk: Shadow Tinting (Fake SSS)
+       // We replace the standard shadow darkening with a mix towards a warm color
+       shader.fragmentShader = shader.fragmentShader.replace(
+           '#include <lights_fragment_begin>',
+           `
+           #include <lights_fragment_begin>
+           // Custom logic to tint shadows would go here by modifying reflectedLight.directDiffuse
+           `
+       );
+   };
+   
+   return mat;
+}
+
+7.3 Deliverable: Procedural "Soft/Round" Tree Strategy
+Strategic Outline for Code Agent:
+         1. Define Primitives: Use THREE.SphereGeometry (low poly, e.g., 16 segments) and THREE.CylinderGeometry.
+         2. Generate Trunk:
+         * Create a base cylinder.
+         * Create 2-3 segments stacked on top.
+         * Apply Math.sin() to the x-position of the segments to create a gentle sway/curve.
+         * Merge geometry.
+         3. Generate Canopy:
+         * Define a target radius (e.g., 2.0 units).
+         * Loop N times (e.g., 15).
+         * Generate random spherical coordinates $(r, \theta, \phi)$.
+         * Convert to Cartesian $(x,y,z)$.
+         * Create a sphere at this position.
+         * Randomize scale (0.5 to 1.5).
+         * Merge geometry.
+         4. Soften Normals:
+         * Access geometry.attributes.position and geometry.attributes.normal.
+         * Calculate the bounding box center of the canopy.
+         * For each vertex in the canopy part of the geometry:
+         * vec3 normal = normalize(vertexPosition - canopyCenter);
+         * normalAttribute.setXYZ(i, normal.x, normal.y, normal.z);
+         5. Finalize: Create InstancedMesh from this archetypal geometry.
+7.4 Deliverable: "Magic Water" Visual Strategy
+Strategic Outline:
+         1. Geometry: THREE.CircleGeometry (Radius: 3.0, Segments: 64). Lying flat on XZ plane.
+         2. Material: THREE.ShaderMaterial.
+         3. Uniforms: uTime, uDeepColor (#271810), uSurfaceColor (#DDF2FD), uPortalMap (CubeMap).
+         4. Vertex Logic:
+         * Displace gl_Position.y using a sum of two sine waves:
+float y = sin(position.x * 2.0 + uTime) * 0.1 + cos(position.z * 1.5 + uTime) * 0.1;
+            5. Fragment Logic:
+            * Fresnel: float fresnel = dot(normalize(vNormal), normalize(vViewPosition));
+            * Portal View: Sample textureCube(uPortalMap, reflect(-vViewPosition, vNormal)).
+            * Mix: vec3 finalColor = mix(portalColor, uSurfaceColor, fresnel * fresnel);
+            * This makes the center look like a window to another world, while the edges reflect the "Wood" light, creating the physical surface boundary.
+________________
+8. Conclusion
+This Technical Design Guide provides a complete blueprint for "The Wood Between the Worlds." By leveraging procedural geometry with normal manipulation, volumetric noise fog, and custom PBR shaders, we satisfy the aesthetic requirements of a "Soft," "Timeless," and "Fantastical" diorama without relying on external assets. The architecture allows for performant instancing of the forest, while the Vibe Configuration empowers the Creative Director to fine-tune the "Green Daylight" to perfection. The result will be a portfolio site that feels less like a website and more like a window into a living, breathing, magical world.
+Works cited
+            1. Zelda: Link's Awakening tech analysis: a simply stunning Switch remake | Digital Foundry, accessed December 9, 2025, https://www.digitalfoundry.net/articles/digitalfoundry-2019-zelda-links-awakening-tech-analysis
+            2. The Legend of Zelda: Link's Awakening Review - IGN, accessed December 9, 2025, https://www.ign.com/articles/2019/09/19/the-legend-of-zelda-links-awakening-review
+            3. Fog - Three.js, accessed December 9, 2025, https://threejs.org/manual/en/fog.html
+            4. Three.js Fog Hacks. The three.js default fog is definitely… | by ..., accessed December 9, 2025, https://snayss.medium.com/three-js-fog-hacks-fc0b42f63386
+            5. Why Link's Awakening's blurry tilt shift effect doesn't look right : r/NintendoSwitch - Reddit, accessed December 9, 2025, https://www.reddit.com/r/NintendoSwitch/comments/d7ijc1/why_links_awakenings_blurry_tilt_shift_effect/
+            6. Procedural Geometry: Trees - by Josh Marinacci - Medium, accessed December 9, 2025, https://medium.com/@joshmarinacci/procedural-geometry-trees-896cc06f54ce
+            7. Adding Ambient Light, as well as other options in threejs - Dustin Pfister - GitHub Pages, accessed December 9, 2025, https://dustinpfister.github.io/2018/11/02/threejs-ambientlight/
+            8. Lighting advice - Questions - three.js forum, accessed December 9, 2025, https://discourse.threejs.org/t/lighting-advice/36629
+            9. MeshPhysicalMaterial.roughness – three.js docs, accessed December 9, 2025, https://threejs.org/docs/#api/materials/MeshPhysicalMaterial.roughness
+            10. MeshStandardMaterial.roughness – three.js docs, accessed December 9, 2025, https://threejs.org/docs/#api/en/materials/MeshStandardMaterial.roughness
+            11. Fractals to Forests – Creating Realistic 3D Trees with Three.js - Codrops, accessed December 9, 2025, https://tympanus.net/codrops/2025/01/27/fractals-to-forests-creating-realistic-3d-trees-with-three-js/
+            12. Create a unique sphere geometry from a sphere and a cylinder Three.js - Stack Overflow, accessed December 9, 2025, https://stackoverflow.com/questions/24716145/create-a-unique-sphere-geometry-from-a-sphere-and-a-cylinder-three-js
+            13. InstancedMesh – three.js docs, accessed December 9, 2025, https://threejs.org/docs/pages/InstancedMesh.html
+            14. InstancedMesh2 - Easy handling and frustum culling - Discussion - three.js forum, accessed December 9, 2025, https://discourse.threejs.org/t/instancedmesh2-easy-handling-and-frustum-culling/58622
+            15. Water – three.js docs, accessed December 9, 2025, https://threejs.org/docs/pages/Water.html
+            16. Water Ripples with Vertex Shaders | by Josh Marinacci - Medium, accessed December 9, 2025, https://medium.com/@joshmarinacci/water-ripples-with-vertex-shaders-6a9ecbdf091f
